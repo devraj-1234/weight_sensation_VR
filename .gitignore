@@ -1,0 +1,60 @@
+# =========================
+# Unity Generated Folders
+# =========================
+Library/
+Temp/
+Obj/
+Build/
+Builds/
+Logs/
+UserSettings/
+
+# =========================
+# Memory Captures
+# =========================
+MemoryCaptures/
+
+# =========================
+# Unity Cache
+# =========================
+*.csproj
+*.unityproj
+*.sln
+*.suo
+*.tmp
+*.user
+*.userprefs
+*.pidb
+*.booproj
+*.svd
+
+# =========================
+# VS Code
+# =========================
+.vscode/
+
+# =========================
+# Visual Studio
+# =========================
+.vs/
+
+# =========================
+# OS Files
+# =========================
+.DS_Store
+Thumbs.db
+
+# =========================
+# Build Outputs
+# =========================
+*.apk
+*.aab
+*.ipa
+*.app
+*.exe
+*.unitypackage
+
+# =========================
+# Addressables
+# =========================
+ServerData/
