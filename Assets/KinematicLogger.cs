@@ -6,54 +6,75 @@ public class KinematicLogger : MonoBehaviour
 {
     [Header("Data Labeling")]
     [Tooltip("Set this BEFORE pressing play. E.g., 0 for empty hand, 0.5 for 500g, 1.0 for 1kg")]
-    public string weightLabel = "0"; 
+    public string weightLabel = "0";
 
-    [Header("Interaction Setup")]
-    [Tooltip("Drag the XR Grab Interactable (your instantaneous cylinder) here.")]
-    public UnityEngine.XR.Interaction.Toolkit.Interactables.XRGrabInteractable targetInteractable;
+    private UnityEngine.XR.Interaction.Toolkit.Interactables.XRGrabInteractable targetInteractable;
 
-    private string filePath;
+    // File Management
+    private string currentFilePath;
     private StreamWriter writer;
     private bool isRecording = false;
-    
+    private int sessionCount = 1;
+
     // Physics tracking variables
+    private Transform trackedController; // Dynamically locks onto the real hand
+    private Vector3 initialPosition;     // Anchors the lift to 0,0,0
     private Vector3 previousPosition;
     private Vector3 previousVelocity;
     private Quaternion previousRotation;
 
-    void Start()
+    void Awake()
     {
-        string fileName = $"TelemetryData_{weightLabel}kg_{System.DateTime.Now:yyyyMMdd_HHmmss}.csv";
-        filePath = Path.Combine(Application.dataPath, fileName);
+        targetInteractable = GetComponent<UnityEngine.XR.Interaction.Toolkit.Interactables.XRGrabInteractable>();
+        if (targetInteractable == null)
+        {
+            Debug.LogError("KinematicLogger: Please attach this script to the object with the XRGrabInteractable!");
+        }
+    }
 
-        if (targetInteractable != null)
-        {
-            targetInteractable.selectEntered.AddListener(StartRecording);
-            targetInteractable.selectExited.AddListener(StopRecording);
-        }
-        else
-        {
-            Debug.LogError("KinematicLogger: Target Interactable is missing!");
-        }
+    void OnEnable()
+    {
+        targetInteractable.selectEntered.AddListener(StartRecording);
+        targetInteractable.selectExited.AddListener(StopRecording);
+    }
+
+    void OnDisable()
+    {
+        targetInteractable.selectEntered.RemoveListener(StartRecording);
+        targetInteractable.selectExited.RemoveListener(StopRecording);
     }
 
     private void StartRecording(SelectEnterEventArgs args)
     {
-        writer = new StreamWriter(filePath, true);
-        
-        FileInfo fileInfo = new FileInfo(filePath);
-        if (fileInfo.Length == 0)
+        // Lock onto the physical controller
+        trackedController = args.interactorObject.transform;
+
+        // --- NEW FOLDER LOGIC ---
+        // Define the path to the "Data" folder inside the Assets folder
+        string dataDirectory = Path.Combine(Application.dataPath, "Data");
+
+        // If the "Data" folder doesn't exist yet, create it automatically
+        if (!Directory.Exists(dataDirectory))
         {
-            writer.WriteLine("timestamp,pos_x,pos_y,pos_z,rot_x,rot_y,rot_z,rot_w,vel_x,vel_y,vel_z,acc_x,acc_y,acc_z,ang_vel_x,ang_vel_y,ang_vel_z,power,weight_label");
+            Directory.CreateDirectory(dataDirectory);
         }
 
-        // Initialize our baseline math trackers the moment the block is grabbed
-        previousPosition = transform.position;
+        // Create a new continuous file for this specific grab INSIDE the Data folder
+        string fileName = $"Telemetry_{weightLabel}kg_Grab{sessionCount}_{System.DateTime.Now:HHmmss}.csv";
+        currentFilePath = Path.Combine(dataDirectory, fileName);
+        // ------------------------
+        
+        writer = new StreamWriter(currentFilePath, true);
+        writer.WriteLine("timestamp,pos_x,pos_y,pos_z,rot_x,rot_y,rot_z,rot_w,vel_x,vel_y,vel_z,acc_x,acc_y,acc_z,ang_vel_x,ang_vel_y,ang_vel_z,power,weight_label");
+
+        // Initialize trackers to the CONTROLLER'S exact starting state
+        initialPosition = trackedController.position;
+        previousPosition = trackedController.position;
         previousVelocity = Vector3.zero;
-        previousRotation = transform.rotation;
+        previousRotation = trackedController.rotation;
         
         isRecording = true;
-        Debug.Log($"Started recording telemetry to {filePath}");
+        Debug.Log($"Grabbed! Recording continuous trajectory to: {currentFilePath}");
     }
 
     private void StopRecording(SelectExitEventArgs args)
@@ -63,66 +84,52 @@ public class KinematicLogger : MonoBehaviour
         {
             writer.Flush();
             writer.Close();
+            writer = null;
         }
-        Debug.Log("Stopped recording telemetry.");
+        
+        sessionCount++; // Increment so the next grab makes a new file
+        Debug.Log("Released. File saved.");
     }
 
     void FixedUpdate()
     {
-        if (!isRecording || writer == null) return;
+        if (!isRecording || trackedController == null || writer == null) return;
 
         float time = Time.time;
         float dt = Time.fixedDeltaTime;
 
-        // 1 & 2. Current Position and Rotation
-        Vector3 pos = transform.position;
-        Quaternion rot = transform.rotation;
+        // Read from the physical controller
+        Vector3 absolutePos = trackedController.position;
+        Quaternion rot = trackedController.rotation;
 
-        // 3. Calculate Linear Velocity: v = (p2 - p1) / dt
-        Vector3 vel = (pos - previousPosition) / dt;
-        previousPosition = pos;
+        // Translation-Invariant Position (Starts at 0,0,0)
+        Vector3 relativePos = absolutePos - initialPosition;
 
-        // 4. Calculate Linear Acceleration: a = (v2 - v1) / dt
+        // Pure Kinematic Derivations
+        Vector3 vel = (absolutePos - previousPosition) / dt;
+        previousPosition = absolutePos;
+
         Vector3 acc = (vel - previousVelocity) / dt;
         previousVelocity = vel;
 
-        // 5. Calculate Angular Velocity (The tricky Quaternion math)
-        // Find the relative rotation between this frame and last frame
         Quaternion deltaRot = rot * Quaternion.Inverse(previousRotation);
         previousRotation = rot;
 
-        // Convert that difference into an Angle (how much) and an Axis (which direction)
         deltaRot.ToAngleAxis(out float angle, out Vector3 axis);
-        
-        // Fix the 360-degree wrap-around issue (if it rotates 359 degrees, it actually rotated -1 degree)
         if (angle > 180f) angle -= 360f;
 
         Vector3 angVel = Vector3.zero;
-        // Avoid division by zero or NaN if the controller hasn't rotated at all
         if (Mathf.Abs(angle) > Mathf.Epsilon)
         {
-            // Convert angle from degrees to radians for standard ML physics
-            float angleRad = angle * Mathf.Deg2Rad;
-            // Angular velocity vector (radians per second)
-            angVel = (axis.normalized * angleRad) / dt;
+            angVel = (axis.normalized * (angle * Mathf.Deg2Rad)) / dt;
         }
 
-        // 6. Calculate Mechanical Power Proxy: P = a_x*v_x + (a_y + 9.81)*v_y + a_z*v_z
+        // Physics-Informed Power Proxy
         float power = (acc.x * vel.x) + ((acc.y + 9.81f) * vel.y) + (acc.z * vel.z);
 
-        // Bundle into CSV row
-        string row = $"{time:F4},{pos.x:F4},{pos.y:F4},{pos.z:F4},{rot.x:F4},{rot.y:F4},{rot.z:F4},{rot.w:F4},{vel.x:F4},{vel.y:F4},{vel.z:F4},{acc.x:F4},{acc.y:F4},{acc.z:F4},{angVel.x:F4},{angVel.y:F4},{angVel.z:F4},{power:F4},{weightLabel}";
-
+        // Write row
+        string row = $"{time:F4},{relativePos.x:F4},{relativePos.y:F4},{relativePos.z:F4},{rot.x:F4},{rot.y:F4},{rot.z:F4},{rot.w:F4},{vel.x:F4},{vel.y:F4},{vel.z:F4},{acc.x:F4},{acc.y:F4},{acc.z:F4},{angVel.x:F4},{angVel.y:F4},{angVel.z:F4},{power:F4},{weightLabel}";
+        
         writer.WriteLine(row);
-    }
-
-    void OnDestroy()
-    {
-        if (writer != null) writer.Close();
-        if (targetInteractable != null)
-        {
-            targetInteractable.selectEntered.RemoveListener(StartRecording);
-            targetInteractable.selectExited.RemoveListener(StopRecording);
-        }
     }
 }
